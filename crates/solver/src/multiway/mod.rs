@@ -9,6 +9,9 @@ pub mod gpu;
 #[cfg(all(feature = "metal", not(feature = "gpu")))]
 #[path = "../metal/multiway/mod.rs"]
 pub mod gpu;
+/// Host-side planning shared by the CUDA and Metal engines.
+#[cfg(any(feature = "gpu", feature = "metal"))]
+mod gpu_plan;
 pub mod icm;
 pub mod query;
 pub mod save;
