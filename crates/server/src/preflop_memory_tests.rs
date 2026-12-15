@@ -125,7 +125,7 @@ fn no_usable_card_has_a_plain_reason() {
     for (card, name, words) in [
         (PfCard::NoEngine, "unsupported", "has no GPU support"),
         (PfCard::Off, "off", "switched off"),
-        (PfCard::Missing, "none", "no NVIDIA GPU found"),
+        (PfCard::Missing, "none", super::NO_GPU_FOUND),
     ] {
         let plan = pf_engine_plan_on(card, 100.0, 50_000, 300.0, NO_LARGE);
         assert_eq!((plan.engine, plan.card), ("cpu", name));

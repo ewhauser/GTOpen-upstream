@@ -24,6 +24,7 @@ assert.equal(cardText({ ...cpu, card: 'too_big', gpu_limit_mb: 33678 }),
 assert.equal(cardText({ ...cpu, card: 'too_big', gpu_need_mb: null }), 'GPU memory: far too big for this GPU\u00a0✗');
 assert.equal(cardText(busy), 'GPU memory: needs 20.0 GB, only 8.0 GB free now — no room\u00a0✗');
 assert.equal(cardText(noCard('none')), 'GPU: no NVIDIA GPU found');
+assert.equal(cardText({ ...noCard('none'), reason: 'no Metal GPU found' }), 'GPU: no Metal GPU found');
 assert.equal(cardText(noCard('off')), 'GPU: switched off for GTOpen (SOLVER_GPU=0)');
 assert.equal(cardText(noCard('unsupported')), 'GPU: this copy of GTOpen cannot use one');
 // a server from before `card` and `gpu_limit_mb`: the same lines, read from the rest of its plan

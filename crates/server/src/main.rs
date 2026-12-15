@@ -394,6 +394,12 @@ fn pf_engine_plan(
 ) -> PfEnginePlan {
     pf_engine_plan_on(pf_card(), arena_mb, nodes, gpu_need_mb, gpu_large_mb)
 }
+/// The engine's own words when the build has GPU support but no device
+/// answers (the page tells the two apart by "Metal").
+#[cfg(feature = "metal")]
+const NO_GPU_FOUND: &str = "no Metal GPU found";
+#[cfg(not(feature = "metal"))]
+const NO_GPU_FOUND: &str = "no NVIDIA GPU found";
 
 /// `gpu_need_mb` is what the normal GPU solve needs and `gpu_large_mb` what
 /// its large-game mode needs (infinite when the mode does not cover the
@@ -427,7 +433,7 @@ fn pf_engine_plan_on(
         }
         PfCard::Missing => {
             plan.card = "none";
-            plan.reason = "no NVIDIA GPU found".into();
+            plan.reason = NO_GPU_FOUND.into();
             return plan;
         }
         PfCard::Ready {

@@ -49,7 +49,7 @@ export function cardText(plan) {
     case 'busy': return `GPU memory: needs ${need}, only ${sizeText(plan.gpu_free_mb)} free now \u2014 no room\u00a0\u2717`;
     case 'off': return 'GPU: switched off for GTOpen (SOLVER_GPU=0)';
     case 'unsupported': return 'GPU: this copy of GTOpen cannot use one';
-    default: return 'GPU: no NVIDIA GPU found';
+    default: return /\bMetal\b/.test(plan.reason) ? 'GPU: no Metal GPU found' : 'GPU: no NVIDIA GPU found';
   }
 }
 
