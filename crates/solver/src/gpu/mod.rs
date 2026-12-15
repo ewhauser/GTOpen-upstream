@@ -33,7 +33,6 @@ pub use layout::{
     HuGpuOptions, Profile, KERNEL_NAMES,
 };
 use plan::{GpuPlan, LevelSpan, PlanOptions, SweepSpans};
-use rayon::prelude::*;
 
 use crate::{
     cfr::{Algorithm, Discounts, Solver},
@@ -2185,37 +2184,6 @@ fn build_lock_table(solver: &Solver) -> (Vec<i64>, Vec<f32>) {
         sigma.push(0.0); // avoid zero-length device buffer
     }
     (off, sigma)
-}
-
-/// Write an f32 arena image into a CPU store (encoding if compressed).
-fn write_arena(solver: &Solver, store: &Store, p: usize, data: &[f32]) {
-    match store {
-        Store::F32(b) => unsafe { b.slice(0, data.len()) }.copy_from_slice(data),
-        _ => {
-            let nh = solver.spot.hands[p].len();
-            // Every node owns disjoint entries and its own scale factor.
-            solver
-                .spot
-                .tree
-                .nodes
-                .par_iter()
-                .enumerate()
-                .for_each(|(idx, node)| {
-                    if node.kind == crate::tree::KIND_ACTION && node.player as usize == p {
-                        let cnt = node.num_children as usize * nh;
-                        let off = node.data_offset as usize;
-                        unsafe {
-                            store.write_f32(
-                                idx as u32,
-                                node.data_offset,
-                                cnt,
-                                &data[off..off + cnt],
-                            );
-                        }
-                    }
-                });
-        }
-    }
 }
 
 #[cfg(test)]

@@ -1,11 +1,31 @@
 //! Exact host mapping for GPU arenas containing only visited action nodes.
+//!
+//! The mapping itself is host-only (shared by the CUDA and Metal engines):
+//! `stage*` builds an arena image in a caller-supplied buffer, and the CUDA
+//! `upload*` wrappers copy that image to the device.
+#[cfg(feature = "gpu")]
 use std::sync::Arc;
 
+#[cfg(feature = "gpu")]
 use cudarc::driver::{CudaSlice, CudaStream};
 use rayon::prelude::*;
 
-use super::{e, plan::GpuPlan, write_arena};
+#[cfg(feature = "gpu")]
+use super::e;
+use super::plan::GpuPlan;
 use crate::{cfr::Solver, store::Store, tree::KIND_ACTION};
+
+/// An arena image for the device (see [`ArenaLayout::stage_prechecked`]).
+// Metal builds its images in place: it never reads the staged slice back.
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+pub(super) enum Staged<'a> {
+    /// Every value is +0.0: allocate zeroed memory, nothing to copy.
+    Zeros,
+    /// The host store's own f32 buffer, already in device layout.
+    Direct(&'a [f32]),
+    /// The image, decoded or packed into the staging buffer.
+    Packed(&'a [f32]),
+}
 
 struct ActiveBlock {
     node: u32,
@@ -152,6 +172,7 @@ impl ArenaLayout {
                 .all(|block| block.initial[which] == usize::MAX)
     }
 
+    #[cfg(feature = "gpu")]
     pub(super) fn upload(
         &mut self,
         stream: &Arc<CudaStream>,
@@ -163,6 +184,7 @@ impl ArenaLayout {
         self.upload_prechecked(stream, solver, p, which, staging, None)
     }
 
+    #[cfg(feature = "gpu")]
     pub(super) fn upload_prechecked(
         &mut self,
         stream: &Arc<CudaStream>,
@@ -172,6 +194,36 @@ impl ArenaLayout {
         staging: &mut [f32],
         check: Option<&ZeroCheck<'_>>,
     ) -> Result<CudaSlice<f32>, String> {
+        match self.stage_prechecked(solver, p, which, staging, check) {
+            Staged::Zeros => {
+                // Fresh compressed arenas need neither f32 host decoding nor a
+                // host-to-device copy. Inactive positive-zero sentinels stay intact.
+                let device = stream.alloc_zeros::<f32>(self.len).map_err(e)?;
+                stream.synchronize().map_err(e)?;
+                Ok(device)
+            }
+            Staged::Direct(data) => stream.clone_htod(data).map_err(e),
+            Staged::Packed(data) => {
+                let device = stream.clone_htod(data).map_err(e)?;
+                // The same pinned allocation stages the next upload and all downloads.
+                stream.synchronize().map_err(e)?;
+                Ok(device)
+            }
+        }
+    }
+
+    /// The device image of player `p`'s regrets (`which` 0) or strategy
+    /// sums (1): zeros, the store itself, or decoded/packed into `staging`
+    /// (at least the arena's length). Records the inactive blocks' initial
+    /// values so downloads can restore them.
+    pub(super) fn stage_prechecked<'a>(
+        &mut self,
+        solver: &'a Solver,
+        p: usize,
+        which: usize,
+        staging: &'a mut [f32],
+        check: Option<&ZeroCheck<'_>>,
+    ) -> Staged<'a> {
         let store = if which == 0 {
             &solver.regrets[p]
         } else {
@@ -182,15 +234,11 @@ impl ArenaLayout {
             None => self.can_upload_zeros(store, which),
         };
         if zero {
-            // Fresh compressed arenas need neither f32 host decoding nor a
-            // host-to-device copy. Inactive positive-zero sentinels stay intact.
-            let device = stream.alloc_zeros::<f32>(self.len).map_err(e)?;
-            stream.synchronize().map_err(e)?;
-            return Ok(device);
+            return Staged::Zeros;
         }
         if !self.compact {
             if let Store::F32(b) = store {
-                return stream.clone_htod(b.as_slice()).map_err(e);
+                return Staged::Direct(b.as_slice());
             }
             // Decode directly into the reusable pinned allocation. A full
             // temporary f32 image would duplicate this buffer for each upload.
@@ -205,9 +253,7 @@ impl ArenaLayout {
                     }
                 }
             }
-            let device = stream.clone_htod(&data[..]).map_err(e)?;
-            stream.synchronize().map_err(e)?;
-            return Ok(device);
+            return Staged::Packed(data);
         }
         let packed = &mut staging[..self.len];
         if let Store::F32(buf) = store {
@@ -251,15 +297,13 @@ impl ArenaLayout {
         // queries can materialize suit siblings between downloads; a later
         // sync must restore exactly what the former full GPU arena held.
         self.initial[which].shrink_to_fit();
-        let device = stream.clone_htod(&packed[..]).map_err(e)?;
-        // The same pinned allocation stages the next upload and all downloads.
-        stream.synchronize().map_err(e)?;
-        Ok(device)
+        Staged::Packed(packed)
     }
 
     /// Upload an explicit store of player `p`'s layout (the free villain's
     /// arenas). Inactive blocks are left out: the main upload's snapshots
     /// restore them on download.
+    #[cfg(feature = "gpu")]
     pub(super) fn upload_store(
         &self,
         stream: &Arc<CudaStream>,
@@ -268,10 +312,30 @@ impl ArenaLayout {
         store: &Store,
         staging: &mut [f32],
     ) -> Result<CudaSlice<f32>, String> {
+        match self.stage_store(solver, p, store, staging) {
+            Staged::Direct(b) => stream.clone_htod(b).map_err(e),
+            Staged::Packed(data) => {
+                let device = stream.clone_htod(data).map_err(e)?;
+                stream.synchronize().map_err(e)?;
+                Ok(device)
+            }
+            Staged::Zeros => unreachable!("stage_store never stages zeros"),
+        }
+    }
+
+    /// [`Self::upload_store`]'s image: the store itself (`Direct`) or
+    /// decoded/packed into `staging` (`Staged`); never `Zeros`.
+    pub(super) fn stage_store<'a>(
+        &self,
+        solver: &Solver,
+        p: usize,
+        store: &'a Store,
+        staging: &'a mut [f32],
+    ) -> Staged<'a> {
         let data = &mut staging[..self.len];
         if !self.compact {
             if let Store::F32(b) = store {
-                return stream.clone_htod(b.as_slice()).map_err(e);
+                return Staged::Direct(b.as_slice());
             }
             let nh = solver.spot.hands[p].len();
             for (i, node) in solver.spot.tree.nodes.iter().enumerate() {
@@ -301,9 +365,7 @@ impl ArenaLayout {
                 }
             }
         }
-        let device = stream.clone_htod(&data[..]).map_err(e)?;
-        stream.synchronize().map_err(e)?;
-        Ok(device)
+        Staged::Packed(data)
     }
 
     pub(super) fn write(&self, solver: &Solver, p: usize, which: usize, data: &[f32]) {
@@ -366,6 +428,37 @@ impl ArenaLayout {
                 store.write_f32(block.node, block.host, block.len, values);
             }
         });
+    }
+}
+
+/// Write an f32 arena image into a CPU store (encoding if compressed).
+pub(super) fn write_arena(solver: &Solver, store: &Store, p: usize, data: &[f32]) {
+    match store {
+        Store::F32(b) => unsafe { b.slice(0, data.len()) }.copy_from_slice(data),
+        _ => {
+            let nh = solver.spot.hands[p].len();
+            // Every node owns disjoint entries and its own scale factor.
+            solver
+                .spot
+                .tree
+                .nodes
+                .par_iter()
+                .enumerate()
+                .for_each(|(idx, node)| {
+                    if node.kind == KIND_ACTION && node.player as usize == p {
+                        let cnt = node.num_children as usize * nh;
+                        let off = node.data_offset as usize;
+                        unsafe {
+                            store.write_f32(
+                                idx as u32,
+                                node.data_offset,
+                                cnt,
+                                &data[off..off + cnt],
+                            );
+                        }
+                    }
+                });
+        }
     }
 }
 
