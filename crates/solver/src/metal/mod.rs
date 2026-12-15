@@ -13,6 +13,7 @@ mod layout;
 pub mod plan;
 
 pub(crate) mod device;
+pub(crate) mod rt;
 
 pub use layout::{
     estimate_hu_bytes, estimate_hu_layout, estimate_low_memory_bytes, HuGpuBytes, HuGpuEstimate,

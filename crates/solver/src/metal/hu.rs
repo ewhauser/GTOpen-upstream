@@ -13,10 +13,7 @@
 //! - Per-iteration discounts are bound with the dispatch (`set_bytes`)
 //!   instead of living in a device buffer.
 
-use metal::{
-    Buffer, CommandBuffer, CommandQueue, ComputeCommandEncoder, ComputeCommandEncoderRef,
-    ComputePipelineState, Device, MTLResourceOptions, MTLSize,
-};
+use metal::{Buffer, CommandBuffer, CommandQueue, Device};
 use std::sync::Arc;
 
 use super::{
@@ -24,6 +21,7 @@ use super::{
     device as dev,
     layout::*,
     plan::{GpuPlan, LevelSpan, PlanOptions, SweepSpans},
+    rt::{dbuf, dfloats, dzero, DBuf, Kernel, Rec, Timing},
 };
 use crate::cfr::{Algorithm, Discounts, Solver};
 
@@ -50,28 +48,6 @@ const KERNELS: [&str; 13] = [
     "restart_strat",
 ];
 
-/// A pipeline and the threadgroup width it runs at: `BLOCK`, or the largest
-/// power of two the compiled kernel allows (the reductions need a power of
-/// two).
-struct Kernel {
-    pso: ComputePipelineState,
-    width: u64,
-}
-
-impl Kernel {
-    fn new(p: &dev::Pipelines, name: &str) -> Result<Self, String> {
-        let pso = p.get(name)?.to_owned();
-        let max = pso.max_total_threads_per_threadgroup().min(BLOCK);
-        if max < 32 {
-            return Err(format!(
-                "metal: kernel {name} allows only {max} threads per threadgroup"
-            ));
-        }
-        let width = 1u64 << (63 - max.leading_zeros());
-        Ok(Kernel { pso, width })
-    }
-}
-
 struct Kernels {
     copy_root: Kernel,
     down_action: Kernel,
@@ -86,103 +62,6 @@ struct Kernels {
     fit_dual: Kernel,
     rnr_mix: Kernel,
     restart_strat: Kernel,
-}
-
-/// Kernel arguments in CUDA order: argument `i` is buffer index `i`.
-struct Args<'e> {
-    enc: &'e ComputeCommandEncoderRef,
-    i: u64,
-}
-
-impl Args<'_> {
-    fn b(&mut self, buf: &Buffer) -> &mut Self {
-        self.enc.set_buffer(self.i, Some(buf), 0);
-        self.i += 1;
-        self
-    }
-    /// `buf` from element `off` (4-byte elements).
-    fn b_at(&mut self, buf: &Buffer, off: usize) -> &mut Self {
-        self.enc.set_buffer(self.i, Some(buf), (off * 4) as u64);
-        self.i += 1;
-        self
-    }
-    fn v<T: Copy>(&mut self, value: T) -> &mut Self {
-        dev::bytes(self.enc, self.i, &value);
-        self.i += 1;
-        self
-    }
-}
-
-/// Records dispatches into one command buffer. With a profile, every
-/// dispatch is its own command buffer, committed and waited for, and its
-/// wall time is charged to its kernel slot (like CUDA's `iterate_profiled`).
-struct Rec<'a> {
-    queue: CommandQueue,
-    cmd: CommandBuffer,
-    enc: ComputeCommandEncoder,
-    prof: Option<&'a mut Profile>,
-    /// [pos, neg, strat] discounts `up_action` reads.
-    disc: [f32; 3],
-}
-
-impl<'a> Rec<'a> {
-    fn new(queue: &CommandQueue, prof: Option<&'a mut Profile>, disc: [f32; 3]) -> Self {
-        let cmd = queue.new_command_buffer().to_owned();
-        let enc = cmd.new_compute_command_encoder().to_owned();
-        Rec {
-            queue: queue.clone(),
-            cmd,
-            enc,
-            prof,
-            disc,
-        }
-    }
-
-    /// Dispatch `groups` threadgroups of `k`, with `tg_bytes` of dynamic
-    /// threadgroup memory, after `set` binds the arguments. `slot`: the
-    /// profile slot (`KERNEL_NAMES`), None for unprofiled kernels.
-    fn launch(
-        &mut self,
-        k: &Kernel,
-        slot: Option<usize>,
-        groups: u64,
-        tg_bytes: u64,
-        set: impl FnOnce(&mut Args),
-    ) -> Result<(), String> {
-        if groups == 0 {
-            return Ok(());
-        }
-        let t0 = self.prof.is_some().then(std::time::Instant::now);
-        self.enc.set_compute_pipeline_state(&k.pso);
-        set(&mut Args {
-            enc: &self.enc,
-            i: 0,
-        });
-        if tg_bytes > 0 {
-            self.enc
-                .set_threadgroup_memory_length(0, tg_bytes.next_multiple_of(16));
-        }
-        self.enc
-            .dispatch_thread_groups(MTLSize::new(groups, 1, 1), MTLSize::new(k.width, 1, 1));
-        if let Some(t0) = t0 {
-            self.enc.end_encoding();
-            dev::finish(&self.cmd)?;
-            if let (Some(slot), Some(pr)) = (slot, self.prof.as_deref_mut()) {
-                pr.ms[slot] += t0.elapsed().as_secs_f64() * 1e3;
-                pr.launches[slot] += 1;
-            }
-            self.cmd = self.queue.new_command_buffer().to_owned();
-            self.enc = self.cmd.new_compute_command_encoder().to_owned();
-        }
-        Ok(())
-    }
-
-    /// End encoding and commit; the caller waits (or not).
-    fn commit(self) -> CommandBuffer {
-        self.enc.end_encoding();
-        self.cmd.commit();
-        self.cmd
-    }
 }
 
 /// Buffers of a down sweep: the arenas whose sigma is played (regrets, or
@@ -346,46 +225,6 @@ pub struct GpuSolver {
 // used from one thread at a time (the server's solve thread).
 unsafe impl Send for GpuSolver {}
 
-/// A device buffer and its logical size: what CUDA would allocate (Metal
-/// never allocates fewer than 16 bytes), so the accounting and the
-/// estimates are the CUDA engine's to the byte.
-struct DBuf {
-    buf: Buffer,
-    bytes: u64,
-}
-
-impl std::ops::Deref for DBuf {
-    type Target = Buffer;
-    fn deref(&self) -> &Buffer {
-        &self.buf
-    }
-}
-
-fn dbuf<T: Copy>(device: &Device, data: &[T]) -> DBuf {
-    DBuf {
-        buf: dev::buffer_from(device, data),
-        bytes: std::mem::size_of_val(data) as u64,
-    }
-}
-
-fn dzero(device: &Device, bytes: usize) -> DBuf {
-    DBuf {
-        buf: dev::zeroed(device, bytes),
-        bytes: bytes as u64,
-    }
-}
-
-/// Shared storage for `len` floats, contents undefined.
-fn dfloats(device: &Device, len: usize) -> DBuf {
-    DBuf {
-        buf: device.new_buffer(
-            (len * 4).max(16) as u64,
-            MTLResourceOptions::StorageModeShared,
-        ),
-        bytes: len as u64 * 4,
-    }
-}
-
 fn up_u32(device: &Device, v: &[u32]) -> DBuf {
     dbuf(device, v)
 }
@@ -522,19 +361,19 @@ impl GpuSolver {
         }
         let pipelines = dev::pipelines(&device, include_str!("hu.metal"), &KERNELS)?;
         let k = Kernels {
-            copy_root: Kernel::new(&pipelines, "copy_root")?,
-            down_action: Kernel::new(&pipelines, "down_action")?,
-            down_chance: Kernel::new(&pipelines, "down_chance")?,
-            up_fold: Kernel::new(&pipelines, "up_fold")?,
-            up_show: Kernel::new(&pipelines, "up_show")?,
-            up_chance: Kernel::new(&pipelines, "up_chance")?,
-            up_action: Kernel::new(&pipelines, "up_action")?,
-            copy_span: Kernel::new(&pipelines, "copy_span")?,
-            up_action_eval: Kernel::new(&pipelines, "up_action_eval")?,
-            fit_apply: Kernel::new(&pipelines, "fit_apply")?,
-            fit_dual: Kernel::new(&pipelines, "fit_dual")?,
-            rnr_mix: Kernel::new(&pipelines, "rnr_mix")?,
-            restart_strat: Kernel::new(&pipelines, "restart_strat")?,
+            copy_root: Kernel::new(&pipelines, "copy_root", BLOCK)?,
+            down_action: Kernel::new(&pipelines, "down_action", BLOCK)?,
+            down_chance: Kernel::new(&pipelines, "down_chance", BLOCK)?,
+            up_fold: Kernel::new(&pipelines, "up_fold", BLOCK)?,
+            up_show: Kernel::new(&pipelines, "up_show", BLOCK)?,
+            up_chance: Kernel::new(&pipelines, "up_chance", BLOCK)?,
+            up_action: Kernel::new(&pipelines, "up_action", BLOCK)?,
+            copy_span: Kernel::new(&pipelines, "copy_span", BLOCK)?,
+            up_action_eval: Kernel::new(&pipelines, "up_action_eval", BLOCK)?,
+            fit_apply: Kernel::new(&pipelines, "fit_apply", BLOCK)?,
+            fit_dual: Kernel::new(&pipelines, "fit_dual", BLOCK)?,
+            rnr_mix: Kernel::new(&pipelines, "rnr_mix", BLOCK)?,
+            restart_strat: Kernel::new(&pipelines, "restart_strat", BLOCK)?,
         };
         let queue = device.new_command_queue();
 
@@ -746,8 +585,8 @@ impl GpuSolver {
         dev::completed(&cmd)
     }
 
-    fn rec<'a>(&self, prof: Option<&'a mut Profile>) -> Rec<'a> {
-        Rec::new(&self.queue, prof, [0.0; 3])
+    fn rec<'a>(&self, timing: Option<Timing<'a>>) -> Rec<'a> {
+        Rec::new(&self.queue, timing, [0.0; 3])
     }
 
     pub fn iterate(&mut self) -> Result<(), String> {
@@ -794,7 +633,10 @@ impl GpuSolver {
         {
             let mut rec = Rec::new(
                 &self.queue,
-                Some(&mut prof),
+                Some(Timing {
+                    ms: &mut prof.ms,
+                    launches: &mut prof.launches,
+                }),
                 [disc.pos, disc.neg, disc.strat],
             );
             for (p, reuse, free_pass) in self.sweep_list() {
