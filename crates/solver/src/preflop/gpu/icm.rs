@@ -28,17 +28,6 @@ pub(super) struct IcmGpu {
 }
 
 impl IcmGpu {
-    /// Device bytes the tables need, for the VRAM estimate.
-    pub(super) fn bytes(s: &PreflopSolver) -> usize {
-        let Some(t) = s.icm.as_ref() else { return 0 };
-        let summary = s.icm_summary().map_or(0, |x| x.outcomes);
-        let terms = t.terminal_count();
-        terms * (36 + 8 * s.n)
-            + summary * (4 + 4 * s.n)
-            + terms * 16 * 4
-            + NUM_CLASSES * NUM_CLASSES * 4
-    }
-
     /// `sp_terms`/`sp_start` are the side-pot list as uploaded, so each
     /// side-pot terminal knows where its amounts start.
     pub(super) fn new(

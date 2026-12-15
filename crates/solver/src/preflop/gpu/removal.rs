@@ -16,28 +16,7 @@ pub(super) struct RemovalGpu {
     pub(super) hu_count: u32,
 }
 
-/// Heads-up pot-share terminals without side pots, the ones the CPU prices
-/// with the opponent's range conditioned on the hero's cards.
-fn heads_up_terminals(s: &PreflopSolver) -> Vec<u32> {
-    s.nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, nd)| {
-            nd.kind == KIND_POT_SHARE && nd.live.count_ones() == 2 && nd.side_pots.is_empty()
-        })
-        .map(|(i, _)| i as u32)
-        .collect()
-}
-
 impl RemovalGpu {
-    /// Device bytes, for the VRAM estimate.
-    pub(super) fn bytes(s: &PreflopSolver, reach_blocks: usize, eq_len: usize) -> usize {
-        if !s.cfg.card_removal {
-            return 0;
-        }
-        reach_blocks * 13 * 4 + eq_len * 4 + heads_up_terminals(s).len() * 4
-    }
-
     /// `eq` is the host copy of the equity tables as uploaded to `d_eq`
     /// (channels x 169 x 169, opponent class major).
     pub(super) fn new(
