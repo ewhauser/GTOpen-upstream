@@ -17,8 +17,9 @@
 //! - The throughput variants (retained cohorts, exact CDF reuse, static CDF,
 //!   narrow offsets, unrolled terminals) are CUDA-only optimisations: the
 //!   throughput constructor builds the normal plan and says so.
-//! - Large-game mode is not ported: `new_large` returns `Err`, so a game the
-//!   normal plan cannot hold solves on the CPU.
+//! - Large-game mode (`large_game.rs`) mounts the CUDA engine's host plan
+//!   (`preflop/gpu/large_plan.rs`): the same cut, the same launches in the
+//!   same order, recorded into the one command buffer of each iteration.
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -41,10 +42,16 @@ mod host_plan;
 #[cfg(test)]
 #[path = "../../preflop/gpu/host_plan_tests.rs"]
 mod host_plan_tests;
+#[path = "../../preflop/gpu/large_plan.rs"]
+mod large_plan;
+#[cfg(test)]
+#[path = "../../preflop/gpu/large_plan_tests.rs"]
+mod large_plan_tests;
 #[path = "../../preflop/gpu/rnr_plan.rs"]
 mod rnr_plan;
 
 mod icm;
+mod large_game;
 mod removal;
 mod rnr;
 
@@ -52,6 +59,8 @@ mod rnr;
 mod gpu_tests;
 #[cfg(test)]
 mod icm_tests;
+#[cfg(test)]
+mod large_game_tests;
 #[cfg(test)]
 mod leaf_tests;
 #[cfg(test)]
@@ -66,6 +75,10 @@ mod three_way_tests;
 use host_plan::*;
 pub use host_plan::{
     minimum_need_mb, minimum_need_of, policy_need_mb, tree_need_mb, vram_estimate_mb,
+};
+pub use large_plan::{
+    large_need_mb, large_need_of, large_plan_report, large_policy_need_mb, large_tree_need_mb,
+    LargeGameInfo,
 };
 
 const BLOCK: u64 = 256; // narrow per-node launches; reach totals always use 128 threads
@@ -106,16 +119,6 @@ pub struct ThroughputSelection {
     pub narrow_offsets: bool,
     pub static_cdf: bool,
     pub static_cdf_fallback_reason: Option<String>,
-}
-
-/// How a large-game engine was cut.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct LargeGameInfo {
-    pub parts: usize,
-    pub chunks: usize,
-    pub multiway_batch: usize,
-    pub hu_equity_cache: bool,
-    pub need_mb: f64,
 }
 
 /// Why `new_throughput` keeps the normal plan on Metal.
@@ -258,6 +261,9 @@ pub struct PreflopGpu {
     removal: Option<removal::RemovalGpu>,
     /// The trust dial's free types and mixtures (hero mode with a dial).
     rnr: Option<Box<rnr::GpuRnr>>,
+    /// Large-game mode: the tree is worked through in parts (large_game.rs).
+    /// None on the normal plan, whose launches never look at it.
+    large: Option<Box<large_game::Device>>,
 }
 
 /// CUDA's per-node launch shape: one block per node, wide blocks while few
@@ -316,7 +322,7 @@ impl PreflopGpu {
         allow_compact: bool,
         force_minimal: bool,
     ) -> Result<Self, String> {
-        Self::construct(s, budget_mb, allow_compact, force_minimal)
+        Self::construct(s, budget_mb, allow_compact, force_minimal, None)
     }
 
     /// The normal plan; on Metal the throughput variants are not built (they
@@ -364,17 +370,15 @@ impl PreflopGpu {
         }
     }
 
-    /// Large-game mode is not ported to Metal: a game the normal plan cannot
-    /// hold solves on the CPU.
-    pub fn new_large(_s: &PreflopSolver, _budget_mb: u64) -> Result<Self, String> {
-        Err("metal: large-game mode is not ported to Metal yet".into())
-    }
-
+    /// `large` = None builds the normal plan exactly as before. Some swaps
+    /// in large-game mode's block tables and scratch sizes (large_game.rs);
+    /// the kernels and every other table are the same.
     fn construct(
         s: &PreflopSolver,
         budget_mb: u64,
         allow_compact: bool,
         force_minimal: bool,
+        mut large: Option<large_plan::Selected>,
     ) -> Result<Self, String> {
         // Blockers reprice terminals around the other kernels. The legacy
         // pairwise product shares the heads-up equity cache, so it declines
@@ -384,21 +388,31 @@ impl PreflopGpu {
                 "blockers (card removal) need the coupled multiway model on the GPU".into(),
             );
         }
-        let reach_blocks = s
-            .nodes
-            .len()
-            .checked_add(s.n - 1)
-            .filter(|&len| len <= u32::MAX as usize)
-            .ok_or_else(|| {
-                "reach table beyond 32-bit block indexing; solving on CPU".to_string()
-            })?;
-        let values = ValuePlan::build(s);
+        let reach_blocks = match large.as_ref() {
+            Some(l) => l.plan.reach_blocks,
+            None => s
+                .nodes
+                .len()
+                .checked_add(s.n - 1)
+                .filter(|&len| len <= u32::MAX as usize)
+                .ok_or_else(|| {
+                    "reach table beyond 32-bit block indexing; solving on CPU".to_string()
+                })?,
+        };
+        let values = match large.as_mut() {
+            Some(l) => l.plan.take_values(),
+            None => ValuePlan::build(s),
+        };
         let eq_channels = if super::balanced_family(&s.cfg.realization) {
             3usize
         } else {
             1
         };
-        let mut need = base_need_mb(s, values.blocks, reach_blocks);
+        // Large-game mode's figure already holds everything it allocates.
+        let mut need = match large.as_ref() {
+            Some(l) => l.fit.need_bytes as f64 / 1e6,
+            None => base_need_mb(s, values.blocks, reach_blocks),
+        };
         if need > budget_mb as f64 {
             return Err(format!("needs ~{need:.0} MB VRAM (budget {budget_mb} MB)"));
         }
@@ -517,12 +531,17 @@ impl PreflopGpu {
         // Reserve actual forced allocation before CDF and optional caches,
         // including the legacy path without CDF storage.
         let literal_reference_base_mb = need;
-        need = reserve_forced_vram_mb(need, forced.len(), budget_mb)?;
+        if large.is_none() {
+            need = reserve_forced_vram_mb(need, forced.len(), budget_mb)?;
+        }
         let static_seats: Vec<bool> = (0..np).map(|p| s.seat_static(p)).collect();
         let n_forced = src.iter().filter(|&&x| x == 2).count();
         let n_frozen = src.iter().filter(|&&x| x == 1).count();
 
-        let reach_src = reach_sources(s);
+        let reach_src = match large.as_mut() {
+            Some(l) => std::mem::take(&mut l.plan.reach_src),
+            None => reach_sources(s),
+        };
         let act_nodes = &values.action_nodes;
         let spans = values.spans.clone();
         // trust dial: free arenas after the main ones, mixtures after the
@@ -542,8 +561,14 @@ impl PreflopGpu {
             None
         };
 
-        let mut eq_plan = EquityCachePlan::build(s, &reach_src);
-        let mut mw_plan = EquityCachePlan::multiway(s, &reach_src);
+        // Large-game mode: each part's slot tables, one after another.
+        let (mut eq_plan, mut mw_plan) = match large.as_mut() {
+            Some(l) => l.plan.take_slot_tables(np),
+            None => (
+                EquityCachePlan::build(s, &reach_src),
+                EquityCachePlan::multiway(s, &reach_src),
+            ),
+        };
         let mw_terms: Vec<u32> = s
             .nodes
             .iter()
@@ -605,7 +630,15 @@ impl PreflopGpu {
         if use_multiway && std::env::var("PREFLOP_MW_KEY_STATS").as_deref() == Ok("1") {
             multiway_terminal_key_stats(s, &reach_src, &mw_terms);
         }
-        let mut compact = if use_multiway && allow_compact {
+        let mut compact = if let Some(l) = large.as_mut() {
+            // per part, with its own flag at launch; this is all their maps
+            MultiwayCompactPlan {
+                capacity: l.plan.mw_capacity_max,
+                map: std::mem::take(&mut l.plan.mw_compact),
+                bytes: 0,
+                enabled: false,
+            }
+        } else if use_multiway && allow_compact {
             MultiwayCompactPlan::build(&mw_plan, np)?
         } else {
             MultiwayCompactPlan::union(mw_plan.blocks.len())
@@ -618,9 +651,18 @@ impl PreflopGpu {
         let mut mw_reference = None;
         let mut mw_reference_source = "not_applicable";
         let mut mw_literal_reference = None;
-        // Scratch the multiway kernels write per terminal.
-        let mw_prob_len = mw_ordinary.len().max(1);
-        if use_multiway {
+        // Scratch the multiway kernels write per CDF slot and per terminal.
+        let mut mw_active_len = 0usize;
+        let mut mw_prob_len = mw_ordinary.len().max(1);
+        if let Some(l) = large.as_ref() {
+            mw_reference_source = "large_game";
+            mw_batch = l.fit.batch;
+            mw_cache_len = (l.plan.mw_capacity_max * l.fit.batch * (NUM_CLASSES + 1)).max(1);
+            use_mw_normalized = true;
+            mw_normalized_len = (l.plan.mw_capacity_max * NUM_CLASSES).max(1);
+            mw_active_len = l.plan.mw_union_max.max(1);
+            mw_prob_len = l.plan.mw_terms_max.max(1);
+        } else if use_multiway {
             let mut fixed = mw_plan.metadata_bytes()
                 + mw_terms.len() * 8
                 + mw_plan.blocks.len() * 4
@@ -664,27 +706,46 @@ impl PreflopGpu {
         } else {
             mw_plan = EquityCachePlan::disabled(np);
         }
-        let mw_active_len = mw_plan.blocks.len();
+        if large.is_none() {
+            mw_active_len = mw_plan.blocks.len();
+        }
         let eq_cache_fits = !eq_plan.blocks.is_empty()
             && need + (eq_plan.bytes() * eq_channels) as f64 / 1e6 <= budget_mb as f64;
-        let use_eq_cache = mw_reference
-            .as_ref()
-            .map_or(eq_cache_fits, |r| r.use_eq_cache);
-        if use_eq_cache && !eq_cache_fits {
-            return Err(
-                "reference HU equity cache does not fit the optimized layout; solving on CPU"
-                    .into(),
-            );
+        let use_eq_cache = match large.as_ref() {
+            Some(l) => l.fit.eq_cache,
+            None => mw_reference
+                .as_ref()
+                .map_or(eq_cache_fits, |r| r.use_eq_cache),
+        };
+        if large.is_none() {
+            if use_eq_cache && !eq_cache_fits {
+                return Err(
+                    "reference HU equity cache does not fit the optimized layout; solving on CPU"
+                        .into(),
+                );
+            }
+            if use_eq_cache {
+                need += (eq_plan.bytes() * eq_channels) as f64 / 1e6;
+            } else {
+                eq_plan = EquityCachePlan::disabled(np);
+            }
         }
-        if use_eq_cache {
-            need += (eq_plan.bytes() * eq_channels) as f64 / 1e6;
-        } else {
-            eq_plan = EquityCachePlan::disabled(np);
-        }
-        let eq_cache_len = if use_eq_cache {
-            eq_plan.blocks.len() * NUM_CLASSES * eq_channels
-        } else {
-            1
+        let eq_cache_len = match large.as_ref() {
+            // the largest part's cache; each part fills it for itself
+            Some(l) => {
+                if use_eq_cache {
+                    l.plan.eq_union_max * NUM_CLASSES * eq_channels
+                } else {
+                    1
+                }
+            }
+            None => {
+                if use_eq_cache {
+                    eq_plan.blocks.len() * NUM_CLASSES * eq_channels
+                } else {
+                    1
+                }
+            }
         };
 
         // Threads in a SIMD-group evaluate consecutive hero classes.
@@ -854,7 +915,7 @@ impl PreflopGpu {
             ));
         }
         let null = || dzero(&device, 0);
-        let gpu = PreflopGpu {
+        let mut gpu = PreflopGpu {
             d_kind: dbuf(&device, &kind),
             d_actor: dbuf(&device, &actor),
             d_na: dbuf(&device, &na),
@@ -977,11 +1038,15 @@ impl PreflopGpu {
             icm: icm_gpu,
             removal: removal_gpu,
             rnr: rnr_gpu,
+            large: None,
             k,
             _pipelines: pipelines,
             queue,
             _device: device,
         };
+        if let Some(selected) = large {
+            gpu.large = Some(Box::new(large_game::Device::new(&gpu, selected)));
+        }
         Ok(gpu)
     }
 
@@ -992,6 +1057,9 @@ impl PreflopGpu {
     /// One full pass for traverser `p`. mode 0 updates regrets/strategy;
     /// 1 evaluates the average strategy; 2 is best response vs average.
     fn sweep(&self, rec: &mut Rec, p: i32, mode: i32) -> Result<(), String> {
+        if let Some(large) = &self.large {
+            return self.large_sweep(rec, large, p, mode);
+        }
         self.down(rec, mode, p)?;
         self.terminals(rec, p)?;
         self.up(rec, p, mode)
@@ -1573,6 +1641,9 @@ impl PreflopGpu {
     }
 
     fn queue_evaluation(&self, rec: &mut Rec) -> Result<(), String> {
+        if let Some(large) = &self.large {
+            return self.large_queue_evaluation(rec, large);
+        }
         self.down(rec, 1, -1)?;
         for p in 0..self.np {
             // Average reaches are typically dense: avoid mask atomics here.
@@ -1646,32 +1717,4 @@ impl PreflopGpu {
         self.rnr.as_ref()?;
         Some(self.rnr_readout())
     }
-
-    /// Samples per multiway CDF batch and whether the heads-up equity cache
-    /// is on: the two choices that set the rounding of a solve.
-    pub fn layout(&self) -> (usize, bool) {
-        (self.mw_batch as usize, self.use_eq_cache != 0)
-    }
-
-    /// Some when this engine runs in large-game mode (never on Metal yet).
-    pub fn large_game(&self) -> Option<LargeGameInfo> {
-        None
-    }
-}
-
-/// Large-game sizing: not ported to Metal, so no large plan exists.
-pub fn large_need_mb(_s: &PreflopSolver) -> f64 {
-    f64::INFINITY
-}
-
-pub fn large_tree_need_mb(_s: &PreflopSolver) -> f64 {
-    f64::INFINITY
-}
-
-pub fn large_policy_need_mb(_s: &PreflopSolver) -> f64 {
-    0.0
-}
-
-pub fn large_need_of(_cfg: &super::PreflopConfig, _est: &super::TreeEstimate) -> f64 {
-    f64::INFINITY
 }

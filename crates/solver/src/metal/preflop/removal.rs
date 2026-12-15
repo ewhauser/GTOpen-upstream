@@ -5,15 +5,15 @@ use super::*;
 
 pub(super) struct RemovalGpu {
     _pipelines: Arc<dev::Pipelines>,
-    k_rank_mass: Kernel,
-    k_heads_up: Kernel,
-    k_scale: Kernel,
+    pub(super) k_rank_mass: Kernel,
+    pub(super) k_heads_up: Kernel,
+    pub(super) k_scale: Kernel,
     /// 13 per-rank masses per reach block.
-    d_rank_mass: DBuf,
+    pub(super) d_rank_mass: DBuf,
     /// The equity tables (as `d_eq`), each entry times its removal weight.
     pub(super) d_eq_w: DBuf,
     /// Heads-up single-pot pot-share terminals.
-    d_hu_terms: DBuf,
+    pub(super) d_hu_terms: DBuf,
     hu_count: u32,
 }
 
