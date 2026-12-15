@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.43.0 - 2026-12-14
+
+- On a Mac with Apple silicon, GTOpen now solves on the Mac's own graphics chip (Metal) instead of only on the CPU: postflop solves, reports and My Hands, the Preflop Lab (big games a part at a time too), and three-player flops. `./start.sh` picks it by itself. Results agree with the CPU's; solves run about 2.5 to 13 times faster than the CPU, depending on the game.
+- A Mac build without a usable graphics chip says "no Metal GPU found" in the Preflop Lab instead of mentioning NVIDIA.
+
 ## 1.42.0 - 2026-12-12
 
 - Postflop solves too big for your graphics card's memory now still run on the graphics card, a part at a time, instead of dropping to the much slower CPU. Trees about one and a half to two times bigger than before fit this way. There is nothing to set: GTOpen picks it by itself.

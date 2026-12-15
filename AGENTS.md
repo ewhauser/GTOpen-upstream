@@ -30,10 +30,12 @@ before redoing analysis that already exists.
 
 ```bash
 cargo build --release -p server --features gpu   # the desktop: native Windows + CUDA (see README "Windows")
+cargo build --release -p server --features metal # an Apple silicon Mac: Metal (docs/metal-parity.md); never with gpu
 GTOpen.cmd                                       # Windows launcher: builds, puts nvrtc on PATH, serves :3737, opens the browser
 cargo test --release -p solver                   # full suite; keep green
 cargo test --release --features gpu --test gpu --test preflop_gpu -- --test-threads=1   # GPU equivalence suites
 cargo test --release --features gpu -p solver --lib multiway -- --ignored --test-threads=1   # three-player GPU tests (ignored without a card)
+cargo test --release --features metal -p solver --test gpu --test preflop_gpu -- --test-threads=1   # the same suites on a Mac (Metal); --lib and --ignored as above
 ```
 
 - Home desktop (2026-09): Windows 11, Ryzen 5950X (16 solver threads), 128 GB,

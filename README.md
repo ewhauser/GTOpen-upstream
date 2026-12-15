@@ -16,7 +16,7 @@ An open-source GTO solver for no-limit hold'em that runs on your own machine. It
 - **ICM.** Malmuth-Harville prize equity preflop and postflop, from a final table to a 1,000-player bubble.
 - **3-way postflop (beta).** Three-player flop, turn and river spots with per-seat stacks, side pots and ICM, set up, solved and browsed on the same pages as heads-up spots.
 
-It runs in your browser from a local server, on an NVIDIA GPU (CUDA) or on the CPU. On an RTX 3090 a 1.35M-node flop tree reaches 0.3% of pot in about 7 to 11 seconds ([benchmarks](docs/technical_reference.md#performance)).
+It runs in your browser from a local server, on an NVIDIA GPU (CUDA), on an Apple silicon Mac's GPU (Metal) or on the CPU. On an RTX 3090 a 1.35M-node flop tree reaches 0.3% of pot in about 7 to 11 seconds ([benchmarks](docs/technical_reference.md#performance)).
 
 ## Get started
 
@@ -63,7 +63,7 @@ For a manual CPU build, run `cargo build --release -p server`, then `./target/re
 
 ### macOS (Apple silicon)
 
-GTOpen is reported to work on Apple silicon Macs, but it has not been thoroughly tested there. Follow the Linux steps: `./start.sh` builds for the CPU, since GPU solving needs an NVIDIA card.
+Follow the Linux steps: on a Mac, `./start.sh` builds with Metal (`--features metal`), so solves run on the Mac's GPU with no extra install. Everything the NVIDIA build runs on the GPU runs on Metal too; see [docs/metal-parity.md](docs/metal-parity.md) for the details and timings. Apple silicon shares one memory between CPU and GPU, so the "GPU memory" GTOpen reports is the part of it macOS lets the GPU use.
 
 ### Memory
 
