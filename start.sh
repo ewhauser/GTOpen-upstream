@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# GTOpen launcher — sets up the CUDA runtime path so the GPU solver engages
+# GTOpen launcher — sets up the CUDA runtime path (or Metal on a Mac) so the GPU solver engages
 # (without it the server silently falls back to CPU), then starts the server.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -18,7 +18,10 @@ done
 # /usr/lib/wsl/lib). On a GPU-less machine this builds and runs CPU-only.
 # Cargo is incremental, so rebuilding is a fast no-op when nothing changed.
 FEATURES="--features gpu"
-if ! command -v nvidia-smi >/dev/null 2>&1 \
+if [ "$(uname -s)" = Darwin ]; then
+  # Macs solve on the Apple GPU through Metal (no CUDA on macOS)
+  FEATURES="--features metal"
+elif ! command -v nvidia-smi >/dev/null 2>&1 \
    && ! ldconfig -p 2>/dev/null | grep -q libcuda \
    && [ ! -e /usr/lib/wsl/lib/libcuda.so.1 ]; then
   FEATURES=""

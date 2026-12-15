@@ -6,6 +6,9 @@ pub mod eval;
 pub mod game;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+#[cfg(all(feature = "metal", not(feature = "gpu")))]
+#[path = "../metal/multiway/mod.rs"]
+pub mod gpu;
 pub mod icm;
 pub mod query;
 pub mod save;

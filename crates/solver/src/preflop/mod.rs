@@ -45,6 +45,9 @@ mod convergence_refine_gpu;
 pub mod convergence_research;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+#[cfg(all(feature = "metal", not(feature = "gpu")))]
+#[path = "../metal/preflop/mod.rs"]
+pub mod gpu;
 mod save;
 #[cfg(feature = "preflop-research")]
 pub use convergence_refine_gpu::AncestorResearchState;

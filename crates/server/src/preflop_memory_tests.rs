@@ -200,7 +200,7 @@ async fn estimate_and_status_report_the_same_plan() {
         .unwrap();
     let mut with_profile = status.clone();
     with_profile.mirror_trust(&built);
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "metal"))]
     assert!(with_profile.size.unwrap().gpu_policy_mb > size.gpu_policy_mb);
     assert_eq!(with_profile.size.unwrap().gpu_tree_mb, size.gpu_tree_mb);
     status.plan = None;

@@ -512,7 +512,7 @@ fn run_batch(rest: &[String], env: &EnvOpts) {
         );
         std::process::exit(1);
     }
-    let use_gpu = cfg!(feature = "gpu")
+    let use_gpu = cfg!(any(feature = "gpu", feature = "metal"))
         && std::env::var("SOLVER_GPU")
             .map(|v| v == "1")
             .unwrap_or(true);
@@ -640,7 +640,7 @@ fn run_realization(rest: &[String], env: &EnvOpts) {
         std::process::exit(1);
     }
     use std::io::Write;
-    let use_gpu = cfg!(feature = "gpu")
+    let use_gpu = cfg!(any(feature = "gpu", feature = "metal"))
         && std::env::var("SOLVER_GPU")
             .map(|v| v == "1")
             .unwrap_or(true);
@@ -730,9 +730,9 @@ fn run_realization(rest: &[String], env: &EnvOpts) {
 
 /// Solve to target/max without per-check prints; returns (iterations, exploit%).
 fn solve_quiet(solver: &mut Solver, max_iterations: u32, target: f64, use_gpu: bool) -> (u32, f64) {
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "metal"))]
     let pot = solver.spot.tree.config.starting_pot;
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "metal"))]
     if use_gpu {
         // spots too big for VRAM fall back to the CPU engine, like the server
         // One solve-cli at a time on a card (a generator and a validator
@@ -778,7 +778,7 @@ fn solve_quiet(solver: &mut Solver, max_iterations: u32, target: f64, use_gpu: b
     (p.iteration, p.exploit_pct_pot)
 }
 
-#[cfg(not(feature = "gpu"))]
+#[cfg(not(any(feature = "gpu", feature = "metal")))]
 fn run_gpu(_solver: &mut Solver, _opts: &RunOptions) {
     eprintln!("SOLVER_GPU=1 requires a build with `--features gpu`");
     std::process::exit(1);
@@ -787,7 +787,7 @@ fn run_gpu(_solver: &mut Solver, _opts: &RunOptions) {
 /// Budget from the card's real free memory (Windows reports free VRAM
 /// loosely, so also cap at 88% of the card): an oversized plan would
 /// otherwise spill into shared system memory and crawl.
-#[cfg(feature = "gpu")]
+#[cfg(any(feature = "gpu", feature = "metal"))]
 fn gpu_budget_bytes() -> u64 {
     match solver::gpu::vram_info_mb() {
         Some((free, total)) => free.saturating_sub(1024).min(total * 88 / 100) * 1_000_000,
@@ -796,7 +796,7 @@ fn gpu_budget_bytes() -> u64 {
 }
 
 /// SOLVER_GPU_MAX_CARDS_PER_GROUP: `auto` (None) or a positive card count.
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "gpu", feature = "metal")), allow(dead_code))]
 fn parse_max_cards(v: &str) -> Result<Option<usize>, String> {
     if v == "auto" {
         return Ok(None);
@@ -811,7 +811,7 @@ fn parse_max_cards(v: &str) -> Result<Option<usize>, String> {
 
 /// SOLVER_GPU_BUDGET_MB in bytes (MB = 1e6 bytes): a positive integer whose
 /// byte count fits in a u64.
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "gpu", feature = "metal")), allow(dead_code))]
 fn parse_budget_mb(v: &str) -> Result<u64, String> {
     let mb = match v.parse::<u64>() {
         Ok(mb) if mb > 0 => mb,
@@ -832,7 +832,7 @@ fn parse_budget_mb(v: &str) -> Result<u64, String> {
 /// The opt-in turn-grouped layout (SOLVER_GPU_MAX_CARDS_PER_GROUP, see the
 /// header). Ok(None) when unset: callers then use the resident constructors
 /// exactly as before. An invalid value is an error, never a silent fallback.
-#[cfg(feature = "gpu")]
+#[cfg(any(feature = "gpu", feature = "metal"))]
 fn grouped_gpu_options(default_budget: u64) -> Result<Option<solver::gpu::HuGpuOptions>, String> {
     let Ok(v) = std::env::var("SOLVER_GPU_MAX_CARDS_PER_GROUP") else {
         return Ok(None);
@@ -851,7 +851,7 @@ fn grouped_gpu_options(default_budget: u64) -> Result<Option<solver::gpu::HuGpuO
 }
 
 /// [`grouped_gpu_options`], exiting with the diagnostic on an invalid value.
-#[cfg(feature = "gpu")]
+#[cfg(any(feature = "gpu", feature = "metal"))]
 fn grouped_gpu_options_or_exit(default_budget: u64) -> Option<solver::gpu::HuGpuOptions> {
     grouped_gpu_options(default_budget).unwrap_or_else(|err| {
         eprintln!("error: {err}");
@@ -863,7 +863,7 @@ fn grouped_gpu_options_or_exit(default_budget: u64) -> Option<solver::gpu::HuGpu
 /// budget rule (`new_with_budget`), so a spot that fits is built exactly as
 /// without the variable; otherwise `with_options` picks the resident layout
 /// with terminal cfvs in the scratch or the fewest groups that fit.
-#[cfg(feature = "gpu")]
+#[cfg(any(feature = "gpu", feature = "metal"))]
 fn build_grouped(
     solver: &Solver,
     o: &solver::gpu::HuGpuOptions,
@@ -903,7 +903,7 @@ fn build_grouped(
     Ok(gpu)
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(any(feature = "gpu", feature = "metal"))]
 fn run_gpu(solver: &mut Solver, opts: &RunOptions) {
     let pot = solver.spot.tree.config.starting_pot;
     // A save can record an algorithm the GPU engine cannot run (pcfr+) or a

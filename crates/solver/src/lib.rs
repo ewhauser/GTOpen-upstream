@@ -19,6 +19,15 @@ pub mod fit;
 pub mod game;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+// The Metal engine answers to the same paths (`gpu`, `preflop::gpu`,
+// `multiway::gpu`) so callers need no backend-specific code.
+#[cfg(all(feature = "metal", not(feature = "gpu")))]
+#[path = "metal/mod.rs"]
+pub mod gpu;
+#[cfg(all(feature = "metal", feature = "gpu"))]
+compile_error!("features `gpu` (CUDA) and `metal` are alternatives: enable one");
+#[cfg(all(feature = "metal", not(target_os = "macos")))]
+compile_error!("feature `metal` needs macOS");
 pub mod gpu_turn;
 pub mod icm;
 pub mod lock_history;

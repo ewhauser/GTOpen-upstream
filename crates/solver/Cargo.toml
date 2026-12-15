@@ -19,6 +19,7 @@ cudarc = { version = "0.19", default-features = false, features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+metal = { version = "0.33", optional = true }
 
 [[bin]]
 name = "solve-cli"
@@ -26,6 +27,10 @@ path = "src/bin/solve_cli.rs"
 
 [features]
 gpu = ["dep:cudarc"]
+# Apple silicon GPU engine (macOS only, instead of `gpu`): the same GPU paths
+# on Metal; anything not ported yet falls back to the CPU like a card that is
+# too small.
+metal = ["dep:metal"]
 preflop-research = ["gpu"]
 continuation-transfer-research = ["preflop-research", "serde_json/float_roundtrip"]
 

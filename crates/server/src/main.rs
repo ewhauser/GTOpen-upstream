@@ -35,7 +35,7 @@ mod sweep;
 mod version;
 mod why;
 
-#[cfg(all(test, feature = "gpu"))]
+#[cfg(all(test, any(feature = "gpu", feature = "metal")))]
 mod report_tests;
 
 #[cfg(test)]
@@ -290,14 +290,14 @@ struct PfSize {
 
 impl PfSize {
     fn of(s: &solver::preflop::PreflopSolver) -> Self {
-        #[cfg(feature = "gpu")]
+        #[cfg(any(feature = "gpu", feature = "metal"))]
         let (gpu_tree_mb, gpu_policy_mb, gpu_large_tree_mb, gpu_large_policy_mb) = (
             solver::preflop::gpu::tree_need_mb(s),
             solver::preflop::gpu::policy_need_mb(s),
             solver::preflop::gpu::large_tree_need_mb(s),
             solver::preflop::gpu::large_policy_need_mb(s),
         );
-        #[cfg(not(feature = "gpu"))]
+        #[cfg(not(any(feature = "gpu", feature = "metal")))]
         let (gpu_tree_mb, gpu_policy_mb, gpu_large_tree_mb, gpu_large_policy_mb) =
             (0.0, 0.0, f64::INFINITY, f64::INFINITY);
         PfSize {
@@ -368,7 +368,7 @@ enum PfCard {
 }
 
 fn pf_card() -> PfCard {
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "metal"))]
     {
         if !gpu_enabled() {
             return PfCard::Off;
@@ -382,7 +382,7 @@ fn pf_card() -> PfCard {
             None => PfCard::Missing,
         }
     }
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(any(feature = "gpu", feature = "metal")))]
     PfCard::NoEngine
 }
 
@@ -773,7 +773,7 @@ impl SpotRequest {
 // ---------------------------------------------------------------------------
 
 /// GPU solving: on when compiled with the `gpu` feature unless SOLVER_GPU=0.
-#[cfg(feature = "gpu")]
+#[cfg(any(feature = "gpu", feature = "metal"))]
 fn gpu_enabled() -> bool {
     std::env::var("SOLVER_GPU").as_deref() != Ok("0")
 }
@@ -790,7 +790,7 @@ fn gpu_budget() -> (u64, bool) {
     let manual = std::env::var("SOLVER_GPU_MEM_MB")
         .ok()
         .and_then(|v| v.parse::<u64>().ok());
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "metal"))]
     {
         if gpu_enabled() {
             if let Some((free_mb, _total)) = solver::gpu::vram_info_mb() {
@@ -810,13 +810,13 @@ fn tree_info(spot: &Spot, arena_mb: f64) -> TreeInfo {
     let (gpu_cap_mb, gpu_available) = gpu_budget();
     let vram_mb = spot.vram_estimate_bytes() as f64 / 1e6;
     // Only a spot that may not fit whole pays for the second plan.
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "metal"))]
     let gpu_min_mb = if gpu_available && vram_mb > gpu_cap_mb as f64 {
         solver::gpu::estimate_low_memory_bytes(spot, true) as f64 / 1e6
     } else {
         0.0
     };
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(any(feature = "gpu", feature = "metal")))]
     let gpu_min_mb = 0.0;
     TreeInfo {
         nodes: spot.tree.nodes.len(),
@@ -1187,7 +1187,7 @@ async fn start_solve(
             // loaded solve exits after one iteration and never adapts to new
             // locks.
             let base = lock_unpoisoned(&solver).iteration;
-            #[cfg(feature = "gpu")]
+            #[cfg(any(feature = "gpu", feature = "metal"))]
             if gpu_enabled() {
                 match gpu_solve_loop(&solver, &stop, &lock_gen, &app, &req, base) {
                     Ok(()) => return,
@@ -1497,7 +1497,7 @@ fn cpu_solve_loop(
 /// the CPU fallback resumes from a coherent regret+strategy pair — never a
 /// mix of a converged average with pre-solve regrets (the old strategy-only
 /// sync could leave exactly that).
-#[cfg(feature = "gpu")]
+#[cfg(any(feature = "gpu", feature = "metal"))]
 fn gpu_solve_loop(
     solver: &Arc<Mutex<Solver>>,
     stop: &AtomicBool,
@@ -1540,7 +1540,7 @@ fn gpu_solve_loop(
     result
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(any(feature = "gpu", feature = "metal"))]
 #[allow(clippy::too_many_arguments)]
 fn gpu_solve_inner(
     gpu: &mut solver::gpu::GpuSolver,
@@ -1929,12 +1929,12 @@ async fn pf_estimate(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let est = tokio::task::spawn_blocking(move || {
         let est = solver::preflop::estimate_tree(&cfg)?;
-        #[cfg(feature = "gpu")]
+        #[cfg(any(feature = "gpu", feature = "metal"))]
         let gpu_need_mb = (
             solver::preflop::gpu::minimum_need_of(&cfg, &est),
             solver::preflop::gpu::large_need_of(&cfg, &est),
         );
-        #[cfg(not(feature = "gpu"))]
+        #[cfg(not(any(feature = "gpu", feature = "metal")))]
         let gpu_need_mb = (0.0, f64::INFINITY);
         Ok::<_, String>((est, gpu_need_mb))
     })
@@ -1992,7 +1992,7 @@ fn pf_preview_due(done: u32, enabled: bool) -> bool {
 /// Caller holds the solver mutex throughout the transactional download and
 /// metadata commit. Failed transfers leave the previous CPU generation tagged.
 /// The download callback must itself stage both arenas before modifying either.
-#[cfg(any(feature = "gpu", test))]
+#[cfg(any(any(feature = "gpu", feature = "metal"), test))]
 fn pf_publish_gpu_snapshot(
     s: &mut solver::preflop::PreflopSolver,
     status: &Mutex<PreflopStatus>,
@@ -2097,7 +2097,7 @@ impl PreflopStatus {
         self.trust = s.trust();
         self.trust_seats = s.trust_seats();
         // profiles and the dial also change what a GPU solve needs
-        #[cfg(feature = "gpu")]
+        #[cfg(any(feature = "gpu", feature = "metal"))]
         if let Some(size) = self.size.as_mut() {
             size.gpu_policy_mb = solver::preflop::gpu::policy_need_mb(s);
             size.gpu_large_policy_mb = solver::preflop::gpu::large_policy_need_mb(s);
@@ -2226,7 +2226,7 @@ async fn pf_solve(
             // GPU when built with the feature, enabled, and the game fits the
             // VRAM budget; anything else — including a mid-solve CUDA error —
             // falls back to the CPU + system RAM without losing progress.
-            #[cfg(feature = "gpu")]
+            #[cfg(any(feature = "gpu", feature = "metal"))]
             // no card (or no CUDA runtime) is the processor's job, not an error
             let mut gpu: Option<solver::preflop::gpu::PreflopGpu> =
                 if gpu_enabled() && solver::gpu::vram_info_mb().is_some() {
@@ -2279,7 +2279,7 @@ async fn pf_solve(
 
             // The host solver remains the last coherent published snapshot while
             // device work runs. Only the device worker advances this private clock.
-            #[cfg(feature = "gpu")]
+            #[cfg(any(feature = "gpu", feature = "metal"))]
             let mut gpu_iteration = lock_unpoisoned(&solver).iteration;
 
             loop {
@@ -2290,14 +2290,14 @@ async fn pf_solve(
                 // when the session is going away or nothing was solved yet.
                 let stopping = stop.load(Ordering::Relaxed);
                 let check_at_stop = stopping && !abandon.load(Ordering::Relaxed) && {
-                    #[cfg(feature = "gpu")]
+                    #[cfg(any(feature = "gpu", feature = "metal"))]
                     let on_device = gpu.is_some().then_some(gpu_iteration);
-                    #[cfg(not(feature = "gpu"))]
+                    #[cfg(not(any(feature = "gpu", feature = "metal")))]
                     let on_device: Option<u32> = None;
                     on_device.unwrap_or_else(|| lock_unpoisoned(&solver).iteration) > 0
                 };
                 if stopping && !check_at_stop {
-                    #[cfg(feature = "gpu")]
+                    #[cfg(any(feature = "gpu", feature = "metal"))]
                     if let Some(g) = gpu.as_ref() {
                         let mut s = lock_unpoisoned(&solver);
                         if let Err(err) =
@@ -2335,7 +2335,7 @@ async fn pf_solve(
                 s.set_stop_flag(Some(stop.clone()));
                 if !stopping {
                     // false: the pass was cut short by STOP, some seats swept
-                    #[cfg(feature = "gpu")]
+                    #[cfg(any(feature = "gpu", feature = "metal"))]
                     let completed = {
                         let mut completed;
                         let mut failed: Option<String> = None;
@@ -2405,7 +2405,7 @@ async fn pf_solve(
                         }
                         completed
                     };
-                    #[cfg(not(feature = "gpu"))]
+                    #[cfg(not(any(feature = "gpu", feature = "metal")))]
                     let completed = s.try_iterate();
                     if stop.load(Ordering::Relaxed) {
                         // STOP: nothing to publish here, the loop head takes over. A
@@ -2421,17 +2421,17 @@ async fn pf_solve(
                     done += 1;
                     let checkpoint = done % check == 0 || done >= max;
                     if !checkpoint {
-                        #[cfg(feature = "gpu")]
+                        #[cfg(any(feature = "gpu", feature = "metal"))]
                         let iteration = if gpu.is_some() {
                             gpu_iteration
                         } else {
                             s.iteration
                         };
-                        #[cfg(not(feature = "gpu"))]
+                        #[cfg(not(any(feature = "gpu", feature = "metal")))]
                         let iteration = s.iteration;
                         // Real learned preview: no extra CFR or accuracy pass. A GPU
                         // download stages BOTH arenas transactionally for coherent reads.
-                        #[cfg(feature = "gpu")]
+                        #[cfg(any(feature = "gpu", feature = "metal"))]
                         let published = if let Some(g) = gpu.as_ref() {
                             if pf_preview_due(done, req.early_preview) {
                                 status.lock().unwrap().phase = "publishing".into();
@@ -2451,7 +2451,7 @@ async fn pf_solve(
                         } else {
                             true
                         }; // CPU arenas already contain the completed pass.
-                        #[cfg(not(feature = "gpu"))]
+                        #[cfg(not(any(feature = "gpu", feature = "metal")))]
                         let published = true;
                         let mut st = status.lock().unwrap();
                         st.iteration = iteration;
@@ -2465,13 +2465,13 @@ async fn pf_solve(
                         continue;
                     }
                 }
-                #[cfg(feature = "gpu")]
+                #[cfg(any(feature = "gpu", feature = "metal"))]
                 let iteration = if gpu.is_some() {
                     gpu_iteration
                 } else {
                     s.iteration
                 };
-                #[cfg(not(feature = "gpu"))]
+                #[cfg(not(any(feature = "gpu", feature = "metal")))]
                 let iteration = s.iteration;
                 {
                     // Announce accuracy work before it runs. GPU measurement leaves
@@ -2484,7 +2484,7 @@ async fn pf_solve(
                     // STOP does not cut an accuracy check short: the check that is
                     // running becomes the solve's last one. Only `abandon` does.
                     s.set_stop_flag(Some(abandon.clone()));
-                    #[cfg(feature = "gpu")]
+                    #[cfg(any(feature = "gpu", feature = "metal"))]
                     let (gaps, evs) = {
                         // a failed checkpoint download counts as a GPU failure
                         // too: the device can no longer keep the CPU in sync,
@@ -2577,11 +2577,11 @@ async fn pf_solve(
                             }
                         }
                     };
-                    #[cfg(not(feature = "gpu"))]
+                    #[cfg(not(any(feature = "gpu", feature = "metal")))]
                     let (gaps, evs) = pf_measured_gaps(&mut s);
                     // the trust dial's readout (hero mode with a dial), measured
                     // on the same snapshot as the gaps
-                    #[cfg(feature = "gpu")]
+                    #[cfg(any(feature = "gpu", feature = "metal"))]
                     let trust_readout = match gpu.as_mut() {
                         Some(g) => g.trust_readout().and_then(|r| {
                             r.map_err(|err| println!("preflop gpu trust readout failed ({err})"))
@@ -2589,7 +2589,7 @@ async fn pf_solve(
                         }),
                         None => s.trust_readout().ok(),
                     };
-                    #[cfg(not(feature = "gpu"))]
+                    #[cfg(not(any(feature = "gpu", feature = "metal")))]
                     let trust_readout = s.trust_readout().ok();
                     // Convergence is measured on the seats still LEARNING: a
                     // frozen or fully-ruled seat's gap is its bleed against its
@@ -4035,7 +4035,7 @@ fn report_solve(
 }
 
 /// How a solve on the graphics card went.
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "gpu", feature = "metal")), allow(dead_code))]
 enum GpuRun {
     /// Iterations and accuracy (% of the pot) at the end.
     Done(u32, f64),
@@ -4048,7 +4048,7 @@ enum GpuRun {
 /// One solve on the graphics card and nowhere else, to `target` (% of the
 /// pot) or `max_iterations` more iterations. The solver holds the result
 /// only after `Done` or `Stopped`.
-#[cfg(feature = "gpu")]
+#[cfg(any(feature = "gpu", feature = "metal"))]
 fn gpu_solve(
     solver: &mut Solver,
     max_iterations: u32,
@@ -4101,7 +4101,7 @@ fn gpu_solve(
     }
 }
 
-#[cfg(not(feature = "gpu"))]
+#[cfg(not(any(feature = "gpu", feature = "metal")))]
 fn gpu_solve(
     _solver: &mut Solver,
     _max_iterations: u32,
@@ -4115,7 +4115,7 @@ fn gpu_solve(
 /// Free and total memory of the graphics card in MB; `None` when no card
 /// answers (none fitted, switched off, or a driver that has stopped).
 fn card_mb() -> Option<(u64, u64)> {
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "metal"))]
     {
         if gpu_enabled() {
             return solver::gpu::vram_info_mb();
@@ -4135,7 +4135,7 @@ fn report_solve_watch(
 ) -> (u32, f64, &'static str) {
     let pot = solver.spot.tree.config.starting_pot;
     let base = solver.iteration;
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "metal"))]
     if gpu_enabled() {
         match gpu_solve(solver, max_iterations, target, stop, seen) {
             GpuRun::Done(iterations, pct) => return (iterations, pct, "gpu"),

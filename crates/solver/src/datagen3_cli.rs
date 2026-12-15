@@ -99,7 +99,7 @@ fn ended(pct: f64, iteration: u32, t0: std::time::Instant, o: &Opts) -> Option<&
     }
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(any(feature = "gpu", feature = "metal"))]
 fn solve_gpu(spot: &Arc<MwSpot>, o: &Opts) -> Result<Solved, String> {
     use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver};
     // One solve-cli at a time on a card: the free memory read below is only
@@ -161,13 +161,13 @@ fn solve_cpu(spot: &Arc<MwSpot>, o: &Opts) -> Result<Solved, String> {
 pub fn solve_example3(inputs: &Inputs3, tree_bytes: u64, o: &Opts) -> Result<Record3, String> {
     let t0 = std::time::Instant::now();
     let spot = Arc::new(MwSpot::new(inputs.spot_config())?);
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "metal"))]
     let solved = if use_gpu() {
         solve_gpu(&spot, o)
     } else {
         solve_cpu(&spot, o)
     };
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(any(feature = "gpu", feature = "metal")))]
     let solved = solve_cpu(&spot, o);
     let (iterations, gaps, cfv, why) = solved?;
     let pot = spot.tree.config.starting_pot;
@@ -369,7 +369,7 @@ pub fn sizes3(o: &Opts) {
             let (entries, _) = ex.tree_size().unwrap_or((0, 0));
             #[allow(unused_mut)]
             let mut real = String::new();
-            #[cfg(feature = "gpu")]
+            #[cfg(any(feature = "gpu", feature = "metal"))]
             if use_gpu() {
                 if let Ok(spot) = MwSpot::new(ex.spot_config()) {
                     let (full, min) = solver::multiway::gpu::estimate_device_bytes(

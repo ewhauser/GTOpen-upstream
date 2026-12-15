@@ -818,7 +818,7 @@ fn pool_solve(inputs: &datagen::ExampleInputs, stop: &dyn Fn() -> bool) -> Solve
             Err(e) => Solved::Failed(e),
         }
     };
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "metal"))]
     if gpu_enabled() {
         // Other GTOpen programs on this card (a pool generator, a validator)
         // take turns, and so does this solve. The wait can be long, so look
@@ -876,7 +876,7 @@ fn pool_solve(inputs: &datagen::ExampleInputs, stop: &dyn Fn() -> bool) -> Solve
 }
 
 fn engine() -> &'static str {
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "metal"))]
     if gpu_enabled() {
         return "gpu";
     }

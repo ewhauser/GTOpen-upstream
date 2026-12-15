@@ -252,12 +252,12 @@ fn spot_config(req: &MwSpotRequest) -> Result<MwSpotConfig, String> {
 }
 
 fn tree_info(spot: &MwSpot, build_secs: f64) -> MwTreeInfo {
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "metal"))]
     let (gpu_mb, gpu_min_mb) = {
         let (full, min) = solver::multiway::gpu::estimate_device_bytes(spot, Algorithm::Dcfr);
         (full as f64 / 1e6, min as f64 / 1e6)
     };
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(any(feature = "gpu", feature = "metal")))]
     let (gpu_mb, gpu_min_mb) = (0.0, 0.0);
     let (gpu_cap_mb, gpu_available) = crate::gpu_budget();
     MwTreeInfo {
@@ -513,7 +513,7 @@ fn run(
     engine: String,
 ) -> Result<&'static str, String> {
     let check = req.check_every.max(1);
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "metal"))]
     if engine != "cpu" {
         let gpu = {
             let mut s = lock_unpoisoned(&solver);
@@ -588,7 +588,7 @@ fn run(
             }
         }
     }
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(any(feature = "gpu", feature = "metal")))]
     if engine == "gpu" {
         return Err("this copy of GTOpen cannot use a GPU: set Solve on to Auto or CPU".into());
     }
