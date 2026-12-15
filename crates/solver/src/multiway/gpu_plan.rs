@@ -757,6 +757,8 @@ impl Plan {
 
 /// Device memory a spot needs: (fully resident with f32 arenas, smallest
 /// workable plan). The second decides whether the GPU can take it at all.
+/// (Metal adds its own scratch: `metal/multiway`.)
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 pub fn estimate_device_bytes(spot: &MwSpot, algo: Algorithm) -> (u64, u64) {
     estimate_device_bytes_plus(spot, algo, |_| 0)
 }

@@ -71,6 +71,13 @@ impl Args<'_> {
         self.i += 1;
         self
     }
+
+    /// The encoder of the dispatch, for kernels that take their arguments
+    /// another way (a struct of GPU addresses, whose buffers the encoder
+    /// must be told about).
+    pub fn encoder(&self) -> &ComputeCommandEncoderRef {
+        self.enc
+    }
 }
 
 /// Per-kernel wall time while profiling: `ms[slot]`, `launches[slot]`.
