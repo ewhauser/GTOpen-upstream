@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Contribute compute to the GTOpen value-net training data (Linux / WSL).
+# Contribute compute to the GTOpen value-net training data (Linux / WSL / macOS).
 #   tools/datagen/contribute.sh YOUR_GITHUB_LOGIN [datagen run options, e.g. --hours 8]
-# Builds solve-cli (with CUDA when an NVIDIA runtime is present), uploads
+# Builds solve-cli (with CUDA when an NVIDIA runtime is present, with Metal on
+# a Mac), uploads
 # finished jobs every 30 minutes in the background, and generates until
 # stopped (Ctrl+C is safe: an unfinished job restarts next time).
 # See docs/contribute-compute.md.
@@ -20,7 +21,9 @@ for d in \
   [ -d "$d" ] && export LD_LIBRARY_PATH="$d${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 done
 FEATURES="--features gpu"
-if ! command -v nvidia-smi >/dev/null 2>&1 \
+if [ "$(uname -s)" = Darwin ]; then
+  FEATURES="--features metal"
+elif ! command -v nvidia-smi >/dev/null 2>&1 \
    && ! ldconfig -p 2>/dev/null | grep -q libcuda \
    && [ ! -e /usr/lib/wsl/lib/libcuda.so.1 ]; then
   FEATURES=""

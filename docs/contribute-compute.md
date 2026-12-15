@@ -74,8 +74,11 @@ about 10% of the pot (RMS) of the default model's error.
    ```
 
    ```sh
-   tools/datagen/contribute.sh YOUR_NAME             # Linux / WSL
+   tools/datagen/contribute.sh YOUR_NAME             # Linux / WSL / macOS
    ```
+
+   On a Mac the script builds with Apple's Metal GPU; uploads say `gpu`
+   like any other card.
 
    The script builds the solver, generates until you stop it, and uploads
    finished jobs every 30 minutes. Add `--hours 8` to stop after eight
