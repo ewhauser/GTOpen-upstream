@@ -1,7 +1,7 @@
 //! The Preflop Lab says before a build whether a game fits the graphics
 //! card. That figure comes from the size walk's counts; it must equal what
 //! the built game reports. Arithmetic only: no CUDA device is needed.
-#![cfg(feature = "gpu")]
+#![cfg(any(feature = "gpu", feature = "metal"))]
 use std::sync::Arc;
 
 use solver::preflop::{

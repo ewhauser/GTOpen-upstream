@@ -5,7 +5,7 @@
 //!
 //! The GPU engine was written to mirror the CPU traversal exactly; any
 //! disagreement beyond float-order noise is a GPU bug.
-#![cfg(feature = "gpu")]
+#![cfg(any(feature = "gpu", feature = "metal"))]
 
 use std::sync::{Arc, OnceLock};
 

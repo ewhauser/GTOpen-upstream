@@ -3,7 +3,7 @@
 //! pots and ICM games. Needs a CUDA machine:
 //!
 //!     cargo test --release --features gpu --test preflop_gpu_rnr -- --test-threads=1
-#![cfg(feature = "gpu")]
+#![cfg(any(feature = "gpu", feature = "metal"))]
 
 use std::sync::{Arc, OnceLock};
 

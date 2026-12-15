@@ -1,5 +1,5 @@
 //! Large-game correctness gate for the optional GPU equity cache.
-#![cfg(feature = "gpu")]
+#![cfg(any(feature = "gpu", feature = "metal"))]
 use std::sync::Arc;
 
 use solver::preflop::{equity::EquityTable, gpu::PreflopGpu, PreflopConfig, PreflopSolver};

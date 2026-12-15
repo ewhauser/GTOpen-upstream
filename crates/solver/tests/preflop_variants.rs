@@ -1,5 +1,5 @@
 //! Frozen seat/action-count controls before CUDA specialization trials.
-#![cfg(feature = "gpu")]
+#![cfg(any(feature = "gpu", feature = "metal"))]
 use std::sync::Arc;
 
 use solver::preflop::{equity::EquityTable, gpu::PreflopGpu, PreflopConfig, PreflopSolver};
