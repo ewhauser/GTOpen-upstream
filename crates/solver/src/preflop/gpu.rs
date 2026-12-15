@@ -33,6 +33,7 @@ mod exact_reuse;
 mod host_plan;
 mod icm;
 mod large_game;
+mod large_plan;
 mod narrow_offsets;
 mod removal;
 mod rnr;
@@ -43,7 +44,7 @@ use host_plan::*;
 pub use host_plan::{
     minimum_need_mb, minimum_need_of, policy_need_mb, tree_need_mb, vram_estimate_mb,
 };
-pub use large_game::{
+pub use large_plan::{
     large_need_mb, large_need_of, large_plan_report, large_policy_need_mb, large_tree_need_mb,
     LargeGameInfo,
 };
@@ -399,7 +400,7 @@ impl PreflopGpu {
         unrolled: bool,
         _cohort_limit_mb: Option<u64>,
         _narrow: bool,
-        mut large: Option<large_game::Selected>,
+        mut large: Option<large_plan::Selected>,
     ) -> Result<Self, String> {
         if large.is_some() && (cohorts || unrolled || _narrow) {
             return Err("large-game mode uses the normal plan's kernels".into());
@@ -4153,6 +4154,8 @@ mod tests {
 
 #[cfg(test)]
 mod host_plan_tests;
+#[cfg(test)]
+mod large_plan_tests;
 
 // Append to gpu.rs. Real CUDA test; run only in the parent's exclusive GPU slot.
 #[cfg(test)]
