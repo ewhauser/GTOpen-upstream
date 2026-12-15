@@ -24,7 +24,7 @@ pub(crate) fn device() -> Result<Device, String> {
 /// keeps resident, less what it has already allocated. None without a device.
 pub(crate) fn working_set_mb() -> Option<(u64, u64)> {
     static DEVICE: OnceLock<Option<Device>> = OnceLock::new();
-    let dev = DEVICE.get_or_init(|| Device::system_default()).as_ref()?;
+    let dev = DEVICE.get_or_init(Device::system_default).as_ref()?;
     let total = dev.recommended_max_working_set_size();
     let used = dev.current_allocated_size();
     Some((total.saturating_sub(used) / 1_000_000, total / 1_000_000))
@@ -122,6 +122,7 @@ pub(crate) fn zeroed(device: &Device, bytes: usize) -> Buffer {
 }
 
 /// Device-only buffer (scratch the CPU never reads; contents undefined).
+#[allow(dead_code)] // used by the preflop and multiway engines
 pub(crate) fn private(device: &Device, bytes: usize) -> Buffer {
     device.new_buffer(bytes.max(16) as u64, MTLResourceOptions::StorageModePrivate)
 }
@@ -147,6 +148,7 @@ pub(crate) unsafe fn view_mut<T>(buf: &Buffer, len: usize) -> &mut [T] {
 }
 
 /// Copy `data` into the start of a shared buffer.
+#[allow(dead_code)] // used by the preflop and multiway engines
 pub(crate) fn write<T: Copy>(buf: &Buffer, data: &[T]) {
     assert!(buf.length() as usize >= std::mem::size_of_val(data));
     // SAFETY: bounds checked above; shared storage is CPU-addressable.
@@ -169,6 +171,7 @@ pub(crate) fn completed(cmd: &CommandBufferRef) -> Result<(), String> {
 }
 
 /// Dispatch `threads` threads in threadgroups of `width`.
+#[allow(dead_code)] // used by the preflop and multiway engines
 pub(crate) fn dispatch(enc: &ComputeCommandEncoderRef, threads: u64, width: u64) {
     if threads == 0 {
         return;
@@ -178,6 +181,7 @@ pub(crate) fn dispatch(enc: &ComputeCommandEncoderRef, threads: u64, width: u64)
 
 /// Dispatch `groups` threadgroups of `width` threads each (one group per
 /// work item, like a CUDA grid of blocks).
+#[allow(dead_code)] // used by the preflop and multiway engines
 pub(crate) fn dispatch_groups(enc: &ComputeCommandEncoderRef, groups: u64, width: u64) {
     if groups == 0 {
         return;

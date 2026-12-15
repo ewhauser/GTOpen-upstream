@@ -4,7 +4,7 @@
 //! Require an NVIDIA GPU, the `gpu` feature and libnvrtc:
 //!   cargo test --release --features gpu --test gpu_rnr -- --test-threads=1
 
-#![cfg(feature = "gpu")]
+#![cfg(any(feature = "gpu", feature = "metal"))]
 
 use std::sync::Arc;
 

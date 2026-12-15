@@ -2,7 +2,7 @@
 //! and libnvrtc on LD_LIBRARY_PATH:
 //!   cargo test --release --features gpu --test gpu
 
-#![cfg(feature = "gpu")]
+#![cfg(any(feature = "gpu", feature = "metal"))]
 
 use std::sync::Arc;
 
