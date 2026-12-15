@@ -1,7 +1,11 @@
 // Level-synchronous vector CFR kernels for the heads-up solver, ported one
 // for one from gpu/kernels.cu (same arguments in the same order, buffer
 // index = CUDA argument index). Keep the two files in step: every deviation
-// from the CPU math is a bug by definition.
+// from the CPU math is a bug by definition. One deliberate difference:
+// up_show takes the card-removal sums from per-card running sums (a binary
+// search per hand) instead of walking both card lists per hand, so its
+// above-the-hand correction is a difference of sums, equal to CUDA's up to
+// float rounding.
 //
 // Conventions:
 //  - reach0/reach1: densely packed reach vectors; rsrc[p][n] is the physical
@@ -240,17 +244,28 @@ kernel void up_show(
     threadgroup float* ro_sh = (threadgroup float*)shraw; // nh_o entries, original hand order
     threadgroup float* reach_sh = (threadgroup float*)(shraw + sizeof(float) * nh_o);
     threadgroup float* prefix = (threadgroup float*)(shraw + sizeof(float) * (nh_o + m_o));
-    threadgroup u32* card_pos_sh = (threadgroup u32*)(prefix + m_o); // 2*m_o immutable position indices
-    u32 card_base = o_card_off[(u64)slot * 53];
+    // Metal: per-card running sums of the opponent reach in card-list
+    // order replace CUDA's per-hand walk over both card lists; each hand
+    // then binary-searches its strength bounds in the (ascending) list.
+    threadgroup float* card_prefix = prefix + m_o; // 2*m_o
+    device const u32* card_pos = o_card_pos + o_card_off[(u64)slot * 53];
+    device const u32* card_off = o_card_off + (u64)slot * 53;
+    u32 card_base = card_off[0];
     device const float* ro_g = reach_o_buf + (u64)rsrc_o[n] * nh_o;
 
     for (int j = tid; j < nh_o; j += tpg) ro_sh[j] = ro_g[j];
-    for (int j = tid; j < 2 * m_o; j += tpg)
-        card_pos_sh[j] = o_card_pos[card_base + j];
     threadgroup_barrier(mem_flags::mem_threadgroup);
     threadgroup const float* ro = ro_sh;
     for (int k = tid; k < m_o; k += tpg) {
         reach_sh[k] = ro[o_idx[ob + k]];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (int card = tid; card < 52; card += tpg) {
+        float acc = 0.f;
+        for (u32 t = card_off[card] - card_base; t < card_off[card + 1] - card_base; t++) {
+            acc += reach_sh[card_pos[t]];
+            card_prefix[t] = acc;
+        }
     }
     // zero my full cfv span (hands missing from this river's sorted list stay 0)
     for (int i = tid; i < nh_p; i += tpg)
@@ -291,15 +306,21 @@ kernel void up_show(
         float tot_c = 0.f, lower_c = 0.f, higher_c = 0.f;
         u32 cc[2] = { pc1[i], pc2[i] };
         for (int x = 0; x < 2; x++) {
-            u32 c0 = o_card_off[(u64)slot * 53 + cc[x]];
-            u32 c1 = o_card_off[(u64)slot * 53 + cc[x] + 1];
-            for (u32 t = c0; t < c1; t++) {
-                u32 pos = card_pos_sh[t - card_base];
-                float r = reach_sh[pos];
-                tot_c += r;
-                if (pos < lb) lower_c += r;
-                else if (pos >= ub) higher_c += r;
-            }
+            u32 c0 = card_off[cc[x]] - card_base;
+            u32 c1 = card_off[cc[x] + 1] - card_base;
+            if (c0 == c1) continue;
+            // first entries at or above lb / ub (positions ascend in a card list)
+            u32 a = c0, z = c1;
+            while (a < z) { u32 m = (a + z) >> 1; if (card_pos[m] < lb) a = m + 1; else z = m; }
+            u32 t_lb = a;
+            z = c1;
+            while (a < z) { u32 m = (a + z) >> 1; if (card_pos[m] < ub) a = m + 1; else z = m; }
+            u32 t_ub = a;
+            float all = card_prefix[c1 - 1];
+            float below_ub = t_ub > c0 ? card_prefix[t_ub - 1] : 0.f;
+            tot_c += all;
+            lower_c += t_lb > c0 ? card_prefix[t_lb - 1] : 0.f;
+            higher_c += all - below_ub;
         }
         u32 sc = same_p[i];
         float same_r = sc != SENTINEL ? ro[sc] : 0.f;
