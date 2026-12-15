@@ -47,7 +47,7 @@ fn main() {
         spot.arena_bytes(Storage::F32) as f64 / 1e9,
         spot.arena_bytes(Storage::Compressed) as f64 / 1e9
     );
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "metal"))]
     if std::env::var("SOLVER_GPU").as_deref() == Ok("1") {
         let (full, min) = solver::multiway::gpu::estimate_device_bytes(&spot, algo);
         println!(
