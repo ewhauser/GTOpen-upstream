@@ -416,3 +416,118 @@ mod deployed_reference_tests {
         .is_err());
     }
 }
+
+#[cfg(test)]
+mod multiway_plan_tests {
+    use super::*;
+
+    #[test]
+    fn multiway_normalization_budget_preserves_minimum_particle_fit() {
+        let slots = 1000usize;
+        let particle = slots * (NUM_CLASSES + 1) * 4;
+        let normalized = slots * NUM_CLASSES * 4;
+        assert_eq!(multiway_batch_plan(particle - 1, slots).unwrap(), None);
+        for available in [particle, normalized + particle - 1] {
+            let plan = multiway_batch_plan(available, slots).unwrap().unwrap();
+            assert_eq!(plan.normalized_bytes, 0);
+            assert_eq!(plan.batch, 1);
+            assert!(plan.cache_len * 4 <= available);
+        }
+        let at_boundary = multiway_batch_plan(normalized + particle, slots)
+            .unwrap()
+            .unwrap();
+        assert_eq!(at_boundary.normalized_bytes, normalized);
+        assert_eq!(at_boundary.batch, 1);
+        assert_eq!(
+            at_boundary.cache_len * 4 + normalized,
+            normalized + particle
+        );
+        // Even if direct division could fit two particles, prefer normalization
+        // once at least one normalized particle fits; this is not a size tuner.
+        let preferred = multiway_batch_plan(2 * particle, slots).unwrap().unwrap();
+        assert_eq!(preferred.normalized_bytes, normalized);
+        assert_eq!(preferred.batch, 1);
+    }
+
+    #[test]
+    fn multiway_normalization_budget_caps_batches_and_checks_overflow() {
+        let slots = 1000usize;
+        let particle = slots * (NUM_CLASSES + 1) * 4;
+        let normalized = slots * NUM_CLASSES * 4;
+        for (available, expected_batch) in [
+            (normalized + 32 * particle - 1, 31),
+            (normalized + 32 * particle, 32),
+            (normalized + 100 * particle, 32),
+        ] {
+            let plan = multiway_batch_plan(available, slots).unwrap().unwrap();
+            assert_eq!(plan.normalized_bytes, normalized);
+            assert_eq!(plan.batch, expected_batch);
+            assert_eq!(plan.cache_len, slots * (NUM_CLASSES + 1) * expected_batch);
+            assert!(plan.cache_len * 4 + plan.normalized_bytes <= available);
+        }
+        assert!(multiway_batch_plan(usize::MAX, 0).is_err());
+        assert!(multiway_batch_plan(usize::MAX, usize::MAX).is_err());
+    }
+
+    #[test]
+    fn compact_slot_map_is_bijective_and_preserves_minimum_fit() {
+        let rows = [
+            vec![0u32, 2, 3, 6, 7, 9],
+            vec![1, 2, 5, 7],
+            vec![0, 1, 3, 8, 9],
+        ];
+        let mut work = Vec::new();
+        let mut spans = Vec::new();
+        for row in &rows {
+            spans.push((work.len() as u32, row.len() as u32));
+            work.extend(row);
+        }
+        spans.push((work.len() as u32, 10));
+        work.extend(0..10u32);
+        let plan = EquityCachePlan {
+            slots: (0..10).collect(),
+            blocks: (0..10).collect(),
+            work,
+            spans,
+        };
+        let compact = MultiwayCompactPlan::build(&plan, 3).unwrap();
+        assert!(compact.enabled);
+        assert_eq!(
+            compact.capacity, 6,
+            "trailing union span is not a simultaneous traverser"
+        );
+        assert_eq!(compact.bytes, 3 * 10 * 4);
+        for p in 0..3 {
+            for global in 0..10 {
+                let expected = rows[p]
+                    .iter()
+                    .position(|&x| x == global as u32)
+                    .map(|x| x as u32)
+                    .unwrap_or(u32::MAX);
+                assert_eq!(compact.map[p * 10 + global], expected);
+            }
+        }
+        let old_minimum = 10 * (NUM_CLASSES + 1) * 4;
+        let new_minimum = compact.bytes + compact.capacity * (NUM_CLASSES + 1) * 4;
+        assert!(new_minimum < old_minimum);
+        assert!(
+            multiway_batch_plan(old_minimum - compact.bytes, compact.capacity)
+                .unwrap()
+                .is_some()
+        );
+        let dense = EquityCachePlan {
+            slots: (0..10).collect(),
+            blocks: (0..10).collect(),
+            work: (0..3).flat_map(|_| 0..10u32).collect(),
+            spans: vec![(0, 10), (10, 10), (20, 10)],
+        };
+        let fallback = MultiwayCompactPlan::build(&dense, 3).unwrap();
+        assert!(
+            !fallback.enabled,
+            "do not spend mapping memory when minimum fit worsens"
+        );
+        assert_eq!(fallback.capacity, 10);
+        assert_eq!(fallback.bytes, 0);
+        assert_eq!(fallback.map.len(), 1);
+    }
+}
