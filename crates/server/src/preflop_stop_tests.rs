@@ -123,8 +123,17 @@ async fn join(state: &Arc<AppState>) -> PreflopStatus {
 
 fn assert_close(a: &[f64], b: &[f64]) {
     assert_eq!(a.len(), b.len());
+    // a graphics card measures in single precision (as in stop_tests.rs)
+    let tolerance = if cfg!(any(feature = "gpu", feature = "metal")) {
+        1e-5
+    } else {
+        1e-9
+    };
     for (x, y) in a.iter().zip(b) {
-        assert!((x - y).abs() < 1e-9, "{a:?} vs {b:?}");
+        assert!(
+            (x - y).abs() < tolerance * y.abs().max(1.0),
+            "{a:?} vs {b:?}"
+        );
     }
 }
 
